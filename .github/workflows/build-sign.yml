@@ -1,0 +1,64 @@
+name: build-sign-attest
+
+# Runs on every push to main. Builds a tiny image, pushes it to GHCR,
+# then keyless-signs it and attaches SLSA provenance using the workflow's
+# own OIDC identity (no long-lived key).
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read      # checkout
+  packages: write     # push to GHCR
+  id-token: write     # get the OIDC token Fulcio needs for keyless signing
+
+jobs:
+  build-sign-attest:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/keyless-signing-demo
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3.7.0
+
+      - name: Log in to GHCR
+        run: echo "${{ github.token }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: Build and push, capture digest
+        id: build
+        run: |
+          set -euo pipefail
+          docker build -t "$IMAGE:latest" .
+          docker push "$IMAGE:latest"
+          DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE:latest" | cut -d@ -f2)"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "ref=$IMAGE@$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "Built $IMAGE@$DIGEST"
+
+      - name: Keyless sign the image
+        run: cosign sign --yes "${{ steps.build.outputs.ref }}"
+
+      - name: Write SLSA provenance predicate
+        run: |
+          cat > predicate.json <<JSON
+          {
+            "builder": { "id": "${{ github.server_url }}/${{ github.repository }}/.github/workflows/build-sign.yml@${{ github.ref }}" },
+            "buildType": "https://slsa.dev/container-based-build/v0.1",
+            "invocation": {
+              "configSource": {
+                "uri": "git+${{ github.server_url }}/${{ github.repository }}@${{ github.ref }}",
+                "digest": { "sha1": "${{ github.sha }}" },
+                "entryPoint": ".github/workflows/build-sign.yml"
+              }
+            }
+          }
+          JSON
+
+      - name: Keyless attest provenance
+        run: cosign attest --yes --type slsaprovenance --predicate predicate.json "${{ steps.build.outputs.ref }}"
+
+      - name: Print the digest for verification
+        run: echo "Verify this ref -> ${{ steps.build.outputs.ref }}"

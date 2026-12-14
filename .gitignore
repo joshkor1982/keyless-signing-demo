@@ -1,0 +1,10 @@
+# Never commit keys, bundles, images, or caches, even by accident.
+*.key
+*.pem
+cosign.*
+*.tar.zst
+*.sigstore.json
+*.sig
+*-cache/
+.uds-cache/
+.zarf-cache/
